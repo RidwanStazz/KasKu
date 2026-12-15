@@ -1,0 +1,6 @@
+{
+  "name": "KasKu — Pencatatan Keuangan Harian",
+  "description": "Aplikasi pencatatan keuangan harian, dompet, anggaran bulanan, target tabungan, dan laporan visual Rupiah yang cepat dan responsif.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
