@@ -4,10 +4,30 @@ export type WalletType = 'cash' | 'bank' | 'ewallet' | 'savings';
 
 export type WalletColor = 'indigo' | 'emerald' | 'amber' | 'rose' | 'sky' | 'slate';
 
+export type UserRole = 'admin' | 'user';
+
 export interface UserProfile {
   id: string;
   nama: string;
   username: string;
+  role: UserRole;
+}
+
+export interface AdminUserSummary {
+  id: string;
+  nama: string;
+  username: string;
+  role: UserRole;
+  createdAt: string;
+}
+
+export interface PasswordResetRequest {
+  id: string;
+  userId: string;
+  username: string;
+  note: string;
+  status: 'pending' | 'resolved' | 'dismissed';
+  createdAt: string;
 }
 
 export interface Wallet {

@@ -442,7 +442,9 @@ export default function App() {
           <div className="flex items-center justify-between gap-2 px-1">
             <div className="min-w-0">
               <p className="text-xs font-bold text-slate-900 dark:text-white truncate">{user.nama}</p>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">{user.username}</p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                {user.role === 'admin' ? `${user.username} · Admin` : user.username}
+              </p>
             </div>
             <button
               type="button"
@@ -533,6 +535,7 @@ export default function App() {
           )}
           {activeTab === 'reports' && (
             <ReportsProfileView
+              token={token}
               user={user}
               state={financeState}
               syncStatus={syncStatus}

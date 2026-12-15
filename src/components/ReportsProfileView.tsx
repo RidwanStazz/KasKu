@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bar,
   BarChart,
@@ -12,21 +12,35 @@ import {
   YAxis,
 } from 'recharts';
 import {
+  Check,
   ChevronLeft,
   ChevronRight,
   Cloud,
+  Copy,
   Download,
   HardDrive,
+  KeyRound,
+  Lock,
   LogOut,
   Moon,
   Pencil,
   Plus,
+  RefreshCw,
+  Shield,
   Sun,
   Trash2,
   Upload,
+  UserX,
   X,
 } from 'lucide-react';
-import { Category, FinanceState, SyncStatus, UserProfile } from '../types/finance';
+import {
+  AdminUserSummary,
+  Category,
+  FinanceState,
+  PasswordResetRequest,
+  SyncStatus,
+  UserProfile,
+} from '../types/finance';
 import {
   computeExpenseBreakdown,
   computeSixMonthCashflow,
@@ -36,15 +50,25 @@ import {
   validateBackupState,
 } from '../utils/financeLogic';
 import {
+  formatDateIndo,
   formatMonthYearIndo,
   formatRupiah,
   getLast6MonthKeys,
   getMonthKey,
   shiftMonthKey,
 } from '../utils/formatters';
+import {
+  adminDeleteUser,
+  adminDismissResetRequest,
+  adminResetUserPassword,
+  changeOwnPassword,
+  fetchAdminDashboard,
+  regenerateRecoveryCode,
+} from '../services/apiSync';
 import { CATEGORY_ICON_CHOICES, DynamicIcon } from './IconPicker';
 
 interface ReportsProfileViewProps {
+  token: string;
   user: UserProfile;
   state: FinanceState;
   syncStatus: SyncStatus;
@@ -71,6 +95,7 @@ const COLOR_PALETTE = [
 ];
 
 export const ReportsProfileView: React.FC<ReportsProfileViewProps> = ({
+  token,
   user,
   state,
   syncStatus,
@@ -93,6 +118,54 @@ export const ReportsProfileView: React.FC<ReportsProfileViewProps> = ({
   const [catType, setCatType] = useState<'expense' | 'income'>('expense');
   const [catIcon, setCatIcon] = useState('Utensils');
   const [catColor, setCatColor] = useState('#f97316');
+
+  // Self-service password & recovery modals
+  const [ownPassModalOpen, setOwnPassModalOpen] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newOwnPassword, setNewOwnPassword] = useState('');
+  const [confirmOwnPassword, setConfirmOwnPassword] = useState('');
+  const [ownPassError, setOwnPassError] = useState<string | null>(null);
+  const [ownPassSaving, setOwnPassSaving] = useState(false);
+
+  const [recoveryModalOpen, setRecoveryModalOpen] = useState(false);
+  const [newRecoveryCode, setNewRecoveryCode] = useState<string | null>(null);
+  const [recoveryLoading, setRecoveryLoading] = useState(false);
+  const [copiedRecovery, setCopiedRecovery] = useState(false);
+
+  // Admin panel state
+  const [adminUsers, setAdminUsers] = useState<AdminUserSummary[]>([]);
+  const [resetRequests, setResetRequests] = useState<PasswordResetRequest[]>([]);
+  const [adminLoading, setAdminLoading] = useState(false);
+  const [adminError, setAdminError] = useState<string | null>(null);
+
+  const [adminResetTarget, setAdminResetTarget] = useState<AdminUserSummary | null>(null);
+  const [adminNewPass, setAdminNewPass] = useState('');
+  const [adminConfirmPass, setAdminConfirmPass] = useState('');
+  const [adminResetError, setAdminResetError] = useState<string | null>(null);
+  const [adminActionBusy, setAdminActionBusy] = useState(false);
+
+  const [adminDeleteTarget, setAdminDeleteTarget] = useState<AdminUserSummary | null>(null);
+
+  const loadAdminData = useCallback(async () => {
+    if (user.role !== 'admin') return;
+    setAdminLoading(true);
+    setAdminError(null);
+    try {
+      const data = await fetchAdminDashboard(token, user.id);
+      setAdminUsers(data.users);
+      setResetRequests(data.resetRequests);
+    } catch (err) {
+      setAdminError(err instanceof Error ? err.message : 'Gagal memuat daftar pengguna.');
+    } finally {
+      setAdminLoading(false);
+    }
+  }, [token, user.id, user.role]);
+
+  useEffect(() => {
+    if (user.role === 'admin') {
+      loadAdminData();
+    }
+  }, [user.role, loadAdminData]);
 
   const activeMonthKeys = useMemo(
     () => (rangeMode === 'month' ? [selectedMonth] : getLast6MonthKeys(selectedMonth)),
@@ -198,6 +271,116 @@ export const ReportsProfileView: React.FC<ReportsProfileViewProps> = ({
         };
     onSaveCategory(cat, Boolean(editingCat));
     setCatModalOpen(false);
+  };
+
+  const handleChangeOwnPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setOwnPassError(null);
+    if (newOwnPassword.length < 4) {
+      setOwnPassError('Password baru minimal 4 karakter.');
+      return;
+    }
+    if (newOwnPassword !== confirmOwnPassword) {
+      setOwnPassError('Konfirmasi password tidak cocok.');
+      return;
+    }
+
+    setOwnPassSaving(true);
+    try {
+      await changeOwnPassword(token, user.id, currentPassword, newOwnPassword);
+      setOwnPassModalOpen(false);
+      setCurrentPassword('');
+      setNewOwnPassword('');
+      setConfirmOwnPassword('');
+      onNotify('Password akun berhasil diperbarui.');
+    } catch (err) {
+      setOwnPassError(err instanceof Error ? err.message : 'Gagal mengganti password.');
+    } finally {
+      setOwnPassSaving(false);
+    }
+  };
+
+  const handleRegenerateRecovery = async () => {
+    setRecoveryLoading(true);
+    try {
+      const code = await regenerateRecoveryCode(token, user.id);
+      setNewRecoveryCode(code);
+      setCopiedRecovery(false);
+      onNotify('Kode pemulihan baru berhasil dibuat.');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Gagal membuat kode pemulihan baru.');
+    } finally {
+      setRecoveryLoading(false);
+    }
+  };
+
+  const handleCopyRecovery = async () => {
+    if (!newRecoveryCode) return;
+    try {
+      await navigator.clipboard.writeText(newRecoveryCode);
+      setCopiedRecovery(true);
+      window.setTimeout(() => setCopiedRecovery(false), 2000);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  const openAdminResetModal = (target: AdminUserSummary) => {
+    setAdminResetTarget(target);
+    setAdminNewPass('');
+    setAdminConfirmPass('');
+    setAdminResetError(null);
+  };
+
+  const handleAdminResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adminResetTarget) return;
+    setAdminResetError(null);
+    if (adminNewPass.length < 4) {
+      setAdminResetError('Password baru minimal 4 karakter.');
+      return;
+    }
+    if (adminNewPass !== adminConfirmPass) {
+      setAdminResetError('Konfirmasi password tidak cocok.');
+      return;
+    }
+
+    setAdminActionBusy(true);
+    try {
+      await adminResetUserPassword(token, user.id, adminResetTarget.id, adminNewPass);
+      onNotify(`Password untuk ${adminResetTarget.username} berhasil diubah.`);
+      setAdminResetTarget(null);
+      await loadAdminData();
+    } catch (err) {
+      setAdminResetError(err instanceof Error ? err.message : 'Gagal mengubah password pengguna.');
+    } finally {
+      setAdminActionBusy(false);
+    }
+  };
+
+  const handleConfirmDeleteUser = async () => {
+    if (!adminDeleteTarget) return;
+    setAdminActionBusy(true);
+    try {
+      await adminDeleteUser(token, user.id, adminDeleteTarget.id);
+      onNotify(`Pengguna ${adminDeleteTarget.username} berhasil dihapus.`);
+      setAdminDeleteTarget(null);
+      await loadAdminData();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Gagal menghapus pengguna.');
+    } finally {
+      setAdminActionBusy(false);
+    }
+  };
+
+  const handleDismissRequest = async (reqId: string) => {
+    try {
+      await adminDismissResetRequest(token, user.id, reqId);
+      await loadAdminData();
+      onNotify('Permintaan reset diabaikan.');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Gagal memperbarui permintaan.');
+    }
   };
 
   return (
@@ -445,17 +628,22 @@ export const ReportsProfileView: React.FC<ReportsProfileViewProps> = ({
           </div>
         </section>
 
-        {/* Profil & Preferensi */}
+        {/* Profil & Keamanan Akun */}
         <section className="lg:col-span-6 bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-5 shadow-xs space-y-4">
           <div className="flex items-start justify-between gap-3">
             <div>
-              <h2 className="text-base font-bold text-slate-900 dark:text-white">Profil & Tampilan</h2>
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">Profil & Keamanan</h2>
               <p className="text-sm font-semibold text-slate-800 dark:text-slate-200 mt-1">{user.nama}</p>
-              <p className="text-xs text-slate-500 dark:text-slate-400">{user.username}</p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                {user.username} · Peran:{' '}
+                <span className="font-semibold text-indigo-600 dark:text-indigo-400">
+                  {user.role === 'admin' ? 'Admin' : 'Pengguna'}
+                </span>
+              </p>
             </div>
 
             <div
-              className={`inline-flex items-center gap-1.5 text-xs font-semibold ${
+              className={`inline-flex items-center gap-1.5 text-xs font-semibold shrink-0 ${
                 syncStatus === 'synced'
                   ? 'text-emerald-600 dark:text-emerald-400'
                   : 'text-slate-600 dark:text-slate-400'
@@ -475,11 +663,39 @@ export const ReportsProfileView: React.FC<ReportsProfileViewProps> = ({
             </div>
           </div>
 
-          <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row gap-3">
+          <div className="pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                setOwnPassError(null);
+                setCurrentPassword('');
+                setNewOwnPassword('');
+                setConfirmOwnPassword('');
+                setOwnPassModalOpen(true);
+              }}
+              className="min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+            >
+              <Lock className="w-4 h-4" />
+              <span>Ganti Password</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setNewRecoveryCode(null);
+                setCopiedRecovery(false);
+                setRecoveryModalOpen(true);
+              }}
+              className="min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+            >
+              <KeyRound className="w-4 h-4" />
+              <span>Kode Pemulihan</span>
+            </button>
+
             <button
               type="button"
               onClick={onToggleDarkMode}
-              className="flex-1 min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              className="min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
             >
               {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
               <span>{darkMode ? 'Mode Terang' : 'Mode Gelap'}</span>
@@ -488,7 +704,7 @@ export const ReportsProfileView: React.FC<ReportsProfileViewProps> = ({
             <button
               type="button"
               onClick={onLogout}
-              className="flex-1 min-h-[44px] px-4 rounded-xl border border-rose-200 dark:border-rose-900 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              className="min-h-[44px] px-4 rounded-xl border border-rose-200 dark:border-rose-900 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
             >
               <LogOut className="w-4 h-4" />
               <span>Keluar (Logout)</span>
@@ -496,6 +712,164 @@ export const ReportsProfileView: React.FC<ReportsProfileViewProps> = ({
           </div>
         </section>
       </div>
+
+      {/* Admin User Management Panel */}
+      {user.role === 'admin' && (
+        <section
+          data-testid="admin-panel"
+          className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-5 shadow-xs space-y-5"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+                <Shield className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                  Panel Admin · Kelola Pengguna
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Atur ulang password pengguna yang lupa akses atau hapus akun yang tidak diperlukan.
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={loadAdminData}
+              disabled={adminLoading}
+              className="min-h-[40px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 self-start sm:self-auto cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${adminLoading ? 'animate-spin' : ''}`} />
+              <span>Muat Ulang</span>
+            </button>
+          </div>
+
+          {adminError && (
+            <div
+              role="alert"
+              className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-900 text-xs text-rose-700 dark:text-rose-300"
+            >
+              {adminError}
+            </div>
+          )}
+
+          {/* Pending Reset Requests */}
+          {resetRequests.length > 0 && (
+            <div className="space-y-2.5" data-testid="admin-reset-requests">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400">
+                Permintaan Reset Password ({resetRequests.length})
+              </h3>
+              <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-amber-200/70 dark:border-amber-900/60 bg-amber-50/40 dark:bg-amber-950/20 rounded-xl">
+                {resetRequests.map((req) => {
+                  const targetUser = adminUsers.find((u) => u.id === req.userId);
+                  return (
+                    <div
+                      key={req.id}
+                      className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                          {req.username}
+                        </p>
+                        <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                          {req.note ? req.note : 'Meminta bantuan reset password'} ·{' '}
+                          {formatDateIndo(req.createdAt)}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {targetUser && (
+                          <button
+                            type="button"
+                            onClick={() => openAdminResetModal(targetUser)}
+                            className="min-h-[38px] px-3 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
+                          >
+                            Atur Password Baru
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleDismissRequest(req.id)}
+                          className="min-h-[38px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                        >
+                          Abaikan
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Users List */}
+          <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-100 dark:border-slate-800 rounded-xl">
+            {adminUsers.length === 0 ? (
+              <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400">
+                {adminLoading ? 'Memuat daftar pengguna...' : 'Belum ada pengguna terdaftar.'}
+              </div>
+            ) : (
+              adminUsers.map((u) => {
+                const isSelf = u.id === user.id;
+                return (
+                  <div
+                    key={u.id}
+                    data-testid={`admin-user-row-${u.username}`}
+                    className="p-3.5 sm:px-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                        {u.nama}
+                      </p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                        {u.username} ·{' '}
+                        <span
+                          className={
+                            u.role === 'admin'
+                              ? 'font-semibold text-indigo-600 dark:text-indigo-400'
+                              : 'font-medium text-slate-600 dark:text-slate-300'
+                          }
+                        >
+                          {u.role === 'admin' ? 'Admin' : 'Pengguna'}
+                        </span>{' '}
+                        · Terdaftar {formatDateIndo(u.createdAt)}
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => openAdminResetModal(u)}
+                        aria-label={`Ganti password ${u.username}`}
+                        className="min-h-[38px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <KeyRound className="w-3.5 h-3.5" />
+                        <span>Ganti Password</span>
+                      </button>
+
+                      {isSelf ? (
+                        <span className="px-2.5 text-xs font-medium text-slate-400 dark:text-slate-500">
+                          Akun Anda
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setAdminDeleteTarget(u)}
+                          aria-label={`Hapus user ${u.username}`}
+                          className="min-h-[38px] px-3 rounded-lg border border-rose-200 dark:border-rose-900 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-xs font-semibold text-rose-600 dark:text-rose-400 inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <UserX className="w-3.5 h-3.5" />
+                          <span>Hapus User</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </section>
+      )}
 
       {/* Category Manager */}
       <section className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-5 shadow-xs space-y-4">
@@ -563,6 +937,308 @@ export const ReportsProfileView: React.FC<ReportsProfileViewProps> = ({
           ))}
         </div>
       </section>
+
+      {/* Self-service Change Password Modal */}
+      {ownPassModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/50 backdrop-blur-xs p-0 sm:p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setOwnPassModalOpen(false);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="own-pass-title"
+            className="w-full sm:max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-3xl sm:rounded-2xl shadow-xl p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h2 id="own-pass-title" className="text-base font-bold text-slate-900 dark:text-white">
+                Ganti Password Akun
+              </h2>
+              <button
+                type="button"
+                onClick={() => setOwnPassModalOpen(false)}
+                aria-label="Tutup modal ganti password"
+                className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {ownPassError && (
+              <div
+                role="alert"
+                className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-900 text-xs text-rose-700 dark:text-rose-300"
+              >
+                {ownPassError}
+              </div>
+            )}
+
+            <form onSubmit={handleChangeOwnPassword} className="space-y-4">
+              <div>
+                <label htmlFor="own-current-pass" className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                  Password Saat Ini
+                </label>
+                <input
+                  id="own-current-pass"
+                  type="password"
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  required
+                  className="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="own-new-pass" className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                  Password Baru
+                </label>
+                <input
+                  id="own-new-pass"
+                  type="password"
+                  value={newOwnPassword}
+                  onChange={(e) => setNewOwnPassword(e.target.value)}
+                  placeholder="Minimal 4 karakter"
+                  required
+                  className="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="own-confirm-pass" className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                  Ulangi Password Baru
+                </label>
+                <input
+                  id="own-confirm-pass"
+                  type="password"
+                  value={confirmOwnPassword}
+                  onChange={(e) => setConfirmOwnPassword(e.target.value)}
+                  required
+                  className="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={ownPassSaving}
+                className="w-full min-h-[44px] px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-sm font-semibold transition-colors cursor-pointer"
+              >
+                {ownPassSaving ? 'Menyimpan...' : 'Simpan Password Baru'}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Self-service Recovery Code Modal */}
+      {recoveryModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/50 backdrop-blur-xs p-0 sm:p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setRecoveryModalOpen(false);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="recovery-modal-title"
+            className="w-full sm:max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-3xl sm:rounded-2xl shadow-xl p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h2 id="recovery-modal-title" className="text-base font-bold text-slate-900 dark:text-white">
+                Kode Pemulihan Akun
+              </h2>
+              <button
+                type="button"
+                onClick={() => setRecoveryModalOpen(false)}
+                aria-label="Tutup modal kode pemulihan"
+                className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+              Kode pemulihan dipakai untuk mengatur ulang password jika Anda lupa. Membuat kode baru akan menonaktifkan kode lama Anda.
+            </p>
+
+            {newRecoveryCode && (
+              <div className="flex items-center justify-between gap-2 p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700">
+                <code
+                  data-testid="regenerated-recovery-code"
+                  className="text-sm font-mono font-bold tracking-wider text-indigo-600 dark:text-indigo-400 select-all"
+                >
+                  {newRecoveryCode}
+                </code>
+                <button
+                  type="button"
+                  onClick={handleCopyRecovery}
+                  className="min-h-[36px] px-3 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  {copiedRecovery ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{copiedRecovery ? 'Tersalin' : 'Salin'}</span>
+                </button>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={handleRegenerateRecovery}
+              disabled={recoveryLoading}
+              className="w-full min-h-[44px] px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-sm font-semibold transition-colors cursor-pointer"
+            >
+              {recoveryLoading ? 'Membuat Kode...' : 'Buat Kode Pemulihan Baru'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Admin Reset User Password Modal */}
+      {adminResetTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/50 backdrop-blur-xs p-0 sm:p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setAdminResetTarget(null);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="admin-reset-title"
+            className="w-full sm:max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-3xl sm:rounded-2xl shadow-xl p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 id="admin-reset-title" className="text-base font-bold text-slate-900 dark:text-white">
+                  Ganti Password Pengguna
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  {adminResetTarget.nama} ({adminResetTarget.username})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAdminResetTarget(null)}
+                aria-label="Tutup modal reset password pengguna"
+                className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {adminResetError && (
+              <div
+                role="alert"
+                className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-900 text-xs text-rose-700 dark:text-rose-300"
+              >
+                {adminResetError}
+              </div>
+            )}
+
+            <form onSubmit={handleAdminResetPassword} className="space-y-4">
+              <div>
+                <label htmlFor="admin-target-new-pass" className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                  Password Baru
+                </label>
+                <input
+                  id="admin-target-new-pass"
+                  type="password"
+                  value={adminNewPass}
+                  onChange={(e) => setAdminNewPass(e.target.value)}
+                  placeholder="Minimal 4 karakter"
+                  required
+                  className="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="admin-target-confirm-pass" className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+                  Konfirmasi Password Baru
+                </label>
+                <input
+                  id="admin-target-confirm-pass"
+                  type="password"
+                  value={adminConfirmPass}
+                  onChange={(e) => setAdminConfirmPass(e.target.value)}
+                  required
+                  className="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+
+              <div className="flex items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setAdminResetTarget(null)}
+                  className="flex-1 min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={adminActionBusy}
+                  className="flex-1 min-h-[44px] px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-sm font-semibold cursor-pointer"
+                >
+                  {adminActionBusy ? 'Menyimpan...' : 'Simpan Password'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Admin Delete User Confirmation Modal */}
+      {adminDeleteTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/50 backdrop-blur-xs p-0 sm:p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setAdminDeleteTarget(null);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="admin-delete-title"
+            className="w-full sm:max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-3xl sm:rounded-2xl shadow-xl p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h2 id="admin-delete-title" className="text-base font-bold text-slate-900 dark:text-white">
+                Hapus Pengguna?
+              </h2>
+              <button
+                type="button"
+                onClick={() => setAdminDeleteTarget(null)}
+                aria-label="Tutup konfirmasi hapus pengguna"
+                className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+              Akun <span className="font-semibold text-slate-900 dark:text-white">{adminDeleteTarget.nama}</span> ({adminDeleteTarget.username}) beserta seluruh catatan transaksi dan dompetnya akan dihapus permanen.
+            </p>
+
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setAdminDeleteTarget(null)}
+                className="flex-1 min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDeleteUser}
+                disabled={adminActionBusy}
+                className="flex-1 min-h-[44px] px-4 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-sm font-semibold cursor-pointer"
+              >
+                {adminActionBusy ? 'Menghapus...' : 'Ya, Hapus User'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Category Modal */}
       {catModalOpen && (
